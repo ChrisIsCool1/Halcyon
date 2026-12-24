@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -32,9 +33,10 @@ class ForgePaths:
 class EditionCardEntry:
     """A single card entry inside a Forge edition file."""
 
-    collector_number: int
+    collector_number: str
     rarity_code: str
     card_name: str
+    source_line: int | None = field(default=None, compare=False)
 
 
 @dataclass(slots=True)
@@ -43,16 +45,24 @@ class EditionTokenEntry:
 
     collector_number: int | None
     script_name: str
+    source_line: int | None = field(default=None, compare=False)
 
 
 @dataclass(slots=True)
 class EditionDocument:
-    """Parsed contents of a Forge edition file."""
+    """Parsed contents of a Forge edition file.
+
+    ``source_lines`` holds the original text so that saving can preserve
+    everything Halcyon does not model, such as custom type sections. Entries
+    point back to their original line through ``source_line``.
+    """
 
     metadata: dict[str, str]
     cards: list[EditionCardEntry]
     tokens: list[EditionTokenEntry] = field(default_factory=list)
     file_path: Path | None = None
+    source_lines: list[str] = field(default_factory=list)
+    newline: str = os.linesep
 
 
 @dataclass(slots=True)

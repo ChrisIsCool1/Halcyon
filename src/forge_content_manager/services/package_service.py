@@ -255,7 +255,9 @@ class PackageService:
                 installed_images += 1
 
             document.file_path = target_file
-            target_file.write_text(self._edition_service.serialize_document(document), encoding="utf-8")
+            target_file.write_text(
+                self._edition_service.serialize_document(document), encoding="utf-8", newline=document.newline
+            )
             self._logger.info("Imported set package %s into %s", package_file, target_file)
             return PackageImportSummary(
                 imported_set_name=set_name,

@@ -3,12 +3,107 @@
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Iterator
 from pathlib import Path
 
 from forge_content_manager.constants import SET_TYPE_CUSTOM
 from forge_content_manager.models import EditionCardEntry, EditionDocument, EditionTokenEntry, ForgePaths, ForgeSetRecord
 from forge_content_manager.services.backup_service import BackupService
 from forge_content_manager.services.script_service import make_set_filename, normalize_card_name, normalize_edition_card_name
+
+
+def _iter_sections(lines: list[str]) -> Iterator[tuple[str, str]]:
+    """Yield the section and stripped text for each line; headers and comments yield empty text."""
+    section = ""
+    for raw_line in lines:
+        line = raw_line.lstrip("\ufeff").strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line.casefold()
+            line = ""
+        elif line.startswith("#"):
+            line = ""
+        yield section, line
+
+
+def _parse_metadata_line(line: str) -> tuple[str, str] | None:
+    """Parse a ``Key=Value`` line."""
+    key, separator, value = line.partition("=")
+    return (key.strip(), value.strip()) if separator else None
+
+
+def _parse_card_line(line: str) -> EditionCardEntry | None:
+    """Parse a card row, accepting collector numbers such as ``12``, ``12a`` and ``M1``."""
+    parts = line.split(maxsplit=2)
+    if len(parts) != 3:
+        return None
+    number, rarity_code, card_name = parts
+    has_lettered_number = any(char.isdigit() for char in number) and len(rarity_code) == 1 and rarity_code.isalpha()
+    if not number.isdigit() and not has_lettered_number:
+        return None
+    return EditionCardEntry(collector_number=number, rarity_code=rarity_code, card_name=card_name)
+
+
+def _parse_token_line(line: str) -> EditionTokenEntry | None:
+    """Parse a token row, whose collector number is optional."""
+    parts = line.split(maxsplit=1)
+    if not parts:
+        return None
+    if len(parts) == 2 and parts[0].isdecimal():
+        return EditionTokenEntry(collector_number=int(parts[0]), script_name=parts[1])
+    if len(parts) == 1 or parts[1].startswith("@"):
+        return EditionTokenEntry(collector_number=None, script_name=line)
+    return None
+
+
+def _format_card(entry: EditionCardEntry) -> str:
+    """Format a card entry as an edition row."""
+    return f"{entry.collector_number} {entry.rarity_code} {entry.card_name}"
+
+
+def _format_token(entry: EditionTokenEntry) -> str:
+    """Format a token entry as an edition row."""
+    return entry.script_name if entry.collector_number is None else f"{entry.collector_number} {entry.script_name}"
+
+
+def _append_to_section(lines: list[str], header: str, new_lines: list[str]) -> None:
+    """Insert rows after a section's last non-blank line, adding the section if it is missing."""
+    if not new_lines:
+        return
+    last_line = None
+    for index, (section, _) in enumerate(_iter_sections(lines)):
+        if section == header and lines[index].strip():
+            last_line = index
+    if last_line is not None:
+        lines[last_line + 1:last_line + 1] = new_lines
+        return
+    while lines and not lines[-1].strip():
+        lines.pop()
+    lines.extend([*([""] if lines else []), header, *new_lines, ""])
+
+
+def _leading_number(value: str) -> int:
+    """Return the leading integer of a collector number, or zero when there is none."""
+    match = re.match(r"[0-9]+", value)
+    return int(match.group()) if match else 0
+
+
+def _collector_sort_key(entry: EditionCardEntry) -> tuple[bool, int, str]:
+    """Order collector numbers naturally: ``2``, ``2a``, ``10``, then prefixed ones like ``M1``."""
+    number = entry.collector_number
+    return not number[:1].isdigit(), _leading_number(number), number
+
+
+def _next_card_number(document: EditionDocument) -> int:
+    """Return the number following the highest card number in the set."""
+    return max((_leading_number(card.collector_number) for card in document.cards), default=0) + 1
+
+
+def _next_token_number(document: EditionDocument) -> int:
+    """Return the next token number, counting ``[other]`` rows since they share the numbering."""
+    numbers = [token.collector_number or 0 for token in document.tokens]
+    numbers.extend(_leading_number(line) for section, line in _iter_sections(document.source_lines) if section == "[other]")
+    return max(numbers, default=0) + 1
 
 
 class EditionService:
@@ -52,63 +147,79 @@ class EditionService:
 
     def parse_edition_file(self, file_path: Path) -> EditionDocument:
         """Parse an edition file from disk into structured metadata and card entries."""
-        return self.parse_edition_text(file_path.read_text(encoding="utf-8"), file_path)
+        # Decode bytes directly so the file's own line endings can be detected.
+        return self.parse_edition_text(file_path.read_bytes().decode("utf-8"), file_path)
 
     def parse_edition_text(self, content: str, file_path: Path | None = None) -> EditionDocument:
-        """Parse edition content from raw text."""
-        metadata: dict[str, str] = {}
-        cards: list[EditionCardEntry] = []
-        tokens: list[EditionTokenEntry] = []
-        section = ""
-        for raw_line in content.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            if line.startswith("[") and line.endswith("]"):
-                section = line.casefold()
-                continue
-            if section == "[metadata]" and "=" in line:
-                key, value = line.split("=", 1)
-                metadata[key.strip()] = value.strip()
-                continue
-            if section == "[cards]":
-                parts = line.split(maxsplit=2)
-                if len(parts) == 3 and parts[0].isdigit():
-                    cards.append(
-                        EditionCardEntry(
-                            collector_number=int(parts[0]),
-                            rarity_code=parts[1],
-                            card_name=parts[2],
-                        )
-                    )
-            if section == "[tokens]":
-                parts = line.split(maxsplit=1)
-                if len(parts) == 2 and parts[0].isdigit():
-                    tokens.append(EditionTokenEntry(collector_number=int(parts[0]), script_name=parts[1]))
-                elif len(parts) == 1:
-                    tokens.append(EditionTokenEntry(collector_number=None, script_name=parts[0]))
-        return EditionDocument(metadata=metadata, cards=cards, tokens=tokens, file_path=file_path)
+        """Parse edition content from raw text, retaining the original lines for saving."""
+        document = EditionDocument(
+            metadata={},
+            cards=[],
+            file_path=file_path,
+            source_lines=content.replace("\r\n", "\n").split("\n"),
+            newline="\r\n" if "\r\n" in content else "\n",
+        )
+        for index, (section, line) in enumerate(_iter_sections(document.source_lines)):
+            if section == "[metadata]":
+                pair = _parse_metadata_line(line)
+                if pair is not None:
+                    document.metadata[pair[0]] = pair[1]
+            elif section == "[cards]":
+                card = _parse_card_line(line)
+                if card is not None:
+                    card.source_line = index
+                    document.cards.append(card)
+            elif section == "[tokens]":
+                token = _parse_token_line(line)
+                if token is not None:
+                    token.source_line = index
+                    document.tokens.append(token)
+        return document
 
     def serialize_document(self, document: EditionDocument) -> str:
-        """Serialize an edition document back into Forge's text format."""
-        metadata_lines = [
-            f"Code={document.metadata.get('Code', '')}",
-            f"Name={document.metadata.get('Name', '')}",
-            f"Date={document.metadata.get('Date', '')}",
-            f"Type={document.metadata.get('Type', SET_TYPE_CUSTOM)}",
-        ]
-        card_lines = [
-            f"{entry.collector_number} {entry.rarity_code} {entry.card_name}"
-            for entry in sorted(document.cards, key=lambda item: item.collector_number)
-        ]
-        token_lines = [
-            f"{entry.collector_number} {entry.script_name}" if entry.collector_number is not None else entry.script_name
-            for entry in document.tokens
-        ]
-        sections = ["[metadata]", *metadata_lines, "", "[cards]", *card_lines]
-        if token_lines:
-            sections.extend(["", "[tokens]", *token_lines])
-        return "\n".join([*sections, ""])
+        """Serialize an edition document, changing only the lines whose entries changed.
+
+        Unmodelled sections, metadata fields, comments and ordering are kept as
+        they appeared in the source text. The result always uses ``\\n`` endings.
+        """
+        source_lines = document.source_lines or ["[metadata]", "", "[cards]", ""]
+        cards = {entry.source_line: entry for entry in document.cards if entry.source_line is not None}
+        tokens = {entry.source_line: entry for entry in document.tokens if entry.source_line is not None}
+        original_metadata = dict(
+            pair
+            for section, line in _iter_sections(source_lines)
+            if section == "[metadata]" and (pair := _parse_metadata_line(line)) is not None
+        )
+
+        output: list[str] = []
+        for index, (section, line) in enumerate(_iter_sections(source_lines)):
+            raw_line = source_lines[index]
+            if section == "[metadata]" and (pair := _parse_metadata_line(line)) is not None:
+                key = pair[0]
+                if key not in document.metadata:
+                    continue
+                if document.metadata[key] != original_metadata[key]:
+                    raw_line = f"{key}={document.metadata[key]}"
+            elif section == "[cards]" and (original_card := _parse_card_line(line)) is not None:
+                card = cards.get(index)
+                if card is None:
+                    continue
+                if card != original_card:
+                    raw_line = _format_card(card)
+            elif section == "[tokens]" and (original_token := _parse_token_line(line)) is not None:
+                token = tokens.get(index)
+                if token is None:
+                    continue
+                if token != original_token:
+                    raw_line = _format_token(token)
+            output.append(raw_line)
+
+        _append_to_section(
+            output, "[metadata]", [f"{key}={value}" for key, value in document.metadata.items() if key not in original_metadata]
+        )
+        _append_to_section(output, "[cards]", [_format_card(entry) for entry in document.cards if entry.source_line is None])
+        _append_to_section(output, "[tokens]", [_format_token(entry) for entry in document.tokens if entry.source_line is None])
+        return "\n".join(output)
 
     def write_document(self, document: EditionDocument, backup_existing: bool = True) -> None:
         """Write a parsed edition document to disk, backing up prior content when requested."""
@@ -117,7 +228,7 @@ class EditionService:
         document.file_path.parent.mkdir(parents=True, exist_ok=True)
         if backup_existing and document.file_path.exists():
             self._backup_service.backup_file(document.file_path)
-        document.file_path.write_text(self.serialize_document(document), encoding="utf-8")
+        document.file_path.write_text(self.serialize_document(document), encoding="utf-8", newline=document.newline)
         self._logger.info("Wrote edition file %s", document.file_path)
 
     def update_set_metadata(
@@ -150,8 +261,7 @@ class EditionService:
             existing.rarity_code = rarity_code
             self.write_document(document)
             return existing
-        collector_number = max((card.collector_number for card in document.cards), default=0) + 1
-        new_entry = EditionCardEntry(collector_number=collector_number, rarity_code=rarity_code, card_name=card_name)
+        new_entry = EditionCardEntry(collector_number=str(_next_card_number(document)), rarity_code=rarity_code, card_name=card_name)
         document.cards.append(new_entry)
         self.write_document(document)
         return new_entry
@@ -160,13 +270,13 @@ class EditionService:
         """Add one same-name edition row for each unlisted alternate-art label."""
         document = self.parse_edition_file(file_path)
         existing_names = {entry.card_name.casefold() for entry in document.cards}
-        next_number = max((entry.collector_number for entry in document.cards), default=0) + 1
+        next_number = _next_card_number(document)
         added: list[EditionCardEntry] = []
         for label in art_labels:
             entry_name = f"{card_name} @{label}"
             if entry_name.casefold() in existing_names:
                 continue
-            entry = EditionCardEntry(collector_number=next_number, rarity_code=rarity_code, card_name=entry_name)
+            entry = EditionCardEntry(collector_number=str(next_number), rarity_code=rarity_code, card_name=entry_name)
             document.cards.append(entry)
             added.append(entry)
             existing_names.add(entry_name.casefold())
@@ -181,7 +291,7 @@ class EditionService:
         normalized_name = normalize_card_name(card_name)
         entries = sorted(
             (entry for entry in document.cards if normalize_edition_card_name(entry.card_name) == normalized_name),
-            key=lambda entry: entry.collector_number,
+            key=_collector_sort_key,
         )
         if not entries:
             return [card_name]
@@ -215,15 +325,14 @@ class EditionService:
         normalized_name = normalize_card_name(card_name)
         entries = sorted(
             (entry for entry in document.cards if normalize_edition_card_name(entry.card_name) == normalized_name),
-            key=lambda entry: entry.collector_number,
+            key=_collector_sort_key,
         )
         if len(entries) <= 1:
             raise ValueError("The only art entry for a card cannot be deleted.")
         if art_index < 1 or art_index > len(entries):
             raise ValueError("The selected card art entry no longer exists.")
-        document.cards.remove(entries[art_index - 1])
-        for number, entry in enumerate(sorted(document.cards, key=lambda item: item.collector_number), start=1):
-            entry.collector_number = number
+        removed = entries[art_index - 1]
+        document.cards = [entry for entry in document.cards if entry is not removed]
         self.write_document(document)
 
     def remove_card(self, file_path: Path, card_name: str) -> bool:
@@ -233,8 +342,6 @@ class EditionService:
         remaining_cards = [card for card in document.cards if normalize_edition_card_name(card.card_name) != normalized_name]
         if len(remaining_cards) == len(document.cards):
             return False
-        for index, card in enumerate(remaining_cards, start=1):
-            card.collector_number = index
         document.cards = remaining_cards
         self.write_document(document)
         return True
@@ -245,8 +352,7 @@ class EditionService:
         existing = next((token for token in document.tokens if token.script_name.casefold() == script_name.casefold()), None)
         if existing is not None:
             return existing
-        number = max((token.collector_number or 0 for token in document.tokens), default=0) + 1
-        entry = EditionTokenEntry(collector_number=number, script_name=script_name)
+        entry = EditionTokenEntry(collector_number=_next_token_number(document), script_name=script_name)
         document.tokens.append(entry)
         self.write_document(document)
         return entry
