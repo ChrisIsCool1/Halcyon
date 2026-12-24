@@ -24,7 +24,9 @@ Once you select a card from the table, a view shows up where you can see info ab
 
 You can edit most of a card's properties via this view.
 
-- Edit the card's script by typing in the input field. You can paste from the Script Editor if you want to as well.
+- Edit the card's script by typing in the input field, or select **Edit in Script Editor** to work on it there.
+  - In the Script Editor, select **Save Changes** to save the card and return to the Cards tab. This also saves any rarity or image changes you made to the card. Select **Cancel** to leave the card's script unchanged.
+  - Any draft you already had open in the Script Editor is set aside and restored when you finish.
 - Add or remove alternate art entries by using the buttons on the bottom.
   - New alternate art entries will be imported after you click Save Changes.
 - For any art entry, you can edit its art by selecting it and then clicking Replace Image. If the back side of the card is currently visible when you do this, you'll replace the back side instead for double sided cards.

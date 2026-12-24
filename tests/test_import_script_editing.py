@@ -29,8 +29,11 @@ class ImportScriptEditingTests(unittest.TestCase):
         self.content_service = content_service
         self.editor_tab = ScriptEditorTab(self.root, content_service, ScriptAuthoringService(None), MagicMock())
         self.show_editor = MagicMock()
-        self.import_tab = CardImportTab(self.root, content_service, MagicMock(), self.editor_tab.begin_import_edit, self.show_editor)
+        self.import_tab = CardImportTab(self.root, content_service, MagicMock(), self._begin_edit, self.show_editor)
         self.entry = self.import_tab._entry_frames[0]
+
+    def _begin_edit(self, title, script_text, on_finish) -> bool:
+        return self.editor_tab.begin_edit(title, script_text, "Confirm", on_finish)
 
     def _type_script(self, text: str) -> None:
         self.editor_tab.editor.delete("1.0", "end")
@@ -44,7 +47,7 @@ class ImportScriptEditingTests(unittest.TestCase):
         self.import_tab.edit_entry_script(self.entry)
         self.assertEqual(self.editor_tab.editor.get("1.0", "end-1c"), "Name:Old")
         self._type_script("Name:New\nTypes:Instant")
-        self.editor_tab.confirm_import_edit()
+        self.editor_tab.confirm_edit()
 
         self.assertEqual(self.entry.get_script(), "Name:New\nTypes:Instant")
         self.assertEqual(self.editor_tab.editor.get("1.0", "end-1c"), "Name:Draft")
@@ -56,11 +59,11 @@ class ImportScriptEditingTests(unittest.TestCase):
         self._type_script("Name:New")
 
         with patch.object(script_editor_tab, "confirm_action", return_value=False):
-            self.editor_tab.cancel_import_edit()
+            self.editor_tab.cancel_edit()
         self.assertEqual(self.editor_tab.editor.get("1.0", "end-1c"), "Name:New")
 
         with patch.object(script_editor_tab, "confirm_action", return_value=True):
-            self.editor_tab.cancel_import_edit()
+            self.editor_tab.cancel_edit()
         self.assertEqual(self.entry.get_script(), "Name:Old")
         self.entry.set_script("Name:Unlocked")
         self.assertEqual(self.entry.get_script(), "Name:Unlocked")

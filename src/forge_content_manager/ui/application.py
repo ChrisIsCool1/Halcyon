@@ -118,6 +118,8 @@ class ForgeContentManagerApp(ctk.CTk):
             master=self.tabview.tab("Cards"),
             content_service=self._content_service,
             on_cards_changed=self.refresh_data_views,
+            on_edit_script=self._handle_edit_card_script,
+            on_show_script_editor=self._show_script_editor,
         )
         self.card_browser_tab.grid(row=0, column=0, sticky="nsew")
 
@@ -172,9 +174,9 @@ class ForgeContentManagerApp(ctk.CTk):
         self.script_editor_tab.refresh_sets()
 
     def _handle_close(self) -> None:
-        """Close the application unless the open card editor has unsaved changes."""
-        if self.card_browser_tab.has_unsaved_changes():
-            if not confirm_action("Unsaved Changes", "Discard your unsaved card changes and close the application?"):
+        """Close the application unless a card or its script has unsaved changes."""
+        if self.card_browser_tab.has_unsaved_changes() or self.script_editor_tab.has_unsaved_edit():
+            if not confirm_action("Unsaved Changes", "Discard your unsaved changes and close the application?"):
                 return
         self.destroy()
 
@@ -187,15 +189,40 @@ class ForgeContentManagerApp(ctk.CTk):
         self.tabview.set("Script Editor")
         self.script_editor_tab.editor.focus_set()
 
-    def _handle_edit_import_script(self, title: str, script_text: str, on_finish: Callable[[str | None], None]) -> None:
+    def _handle_edit_import_script(self, title: str, script_text: str, on_finish: Callable[[str | None], bool]) -> bool:
         """Edit an import entry's script, returning to the Import tab when finished."""
+        return self._edit_script_for_tab("Import", "Confirm", title, script_text, on_finish)
 
-        def finish(edited_text: str | None) -> None:
-            on_finish(edited_text)
-            self.tabview.set("Import")
+    def _handle_edit_card_script(self, title: str, script_text: str, on_finish: Callable[[str | None], bool]) -> bool:
+        """Edit an installed card's script, returning to the Cards tab when finished."""
+        return self._edit_script_for_tab("Cards", "Save Changes", title, script_text, on_finish)
 
-        self.script_editor_tab.begin_import_edit(title, script_text, finish)
-        self._show_script_editor()
+    def _edit_script_for_tab(
+        self, tab_name: str, confirm_label: str, title: str, script_text: str, on_finish: Callable[[str | None], bool]
+    ) -> bool:
+        """Open a tab's script in the Script Editor and return to that tab afterward.
+
+        Args:
+            tab_name: Tab to show when editing finishes.
+            confirm_label: Text for the button that accepts the edited script.
+            title: Name of the edited item.
+            script_text: Current script text.
+            on_finish: Receives the result and returns whether it was accepted.
+
+        Returns:
+            Whether editing started.
+        """
+
+        def finish(edited_text: str | None) -> bool:
+            accepted = on_finish(edited_text)
+            if accepted:
+                self.tabview.set(tab_name)
+            return accepted
+
+        started = self.script_editor_tab.begin_edit(title, script_text, confirm_label, finish)
+        if started:
+            self._show_script_editor()
+        return started
 
     def _handle_import_complete(self) -> None:
         """Refresh dependent views after a successful import workflow."""

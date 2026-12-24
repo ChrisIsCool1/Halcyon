@@ -19,7 +19,7 @@ class CardImportTab(ctk.CTkFrame):
         master: ctk.CTkBaseClass,
         content_service: ForgeContentService,
         on_import_complete: Callable[[], None],
-        on_edit_script: Callable[[str, str, Callable[[str | None], None]], None],
+        on_edit_script: Callable[[str, str, Callable[[str | None], bool]], bool],
         on_show_script_editor: Callable[[], None],
     ) -> None:
         """Build the batch import layout and initial empty card list.
@@ -30,7 +30,8 @@ class CardImportTab(ctk.CTkFrame):
             on_import_complete: Callback invoked after a successful import.
             on_edit_script: Opens a script in the Script Editor, given the entry
                 title, the script text, and a callback that receives the
-                confirmed text or ``None`` when editing is cancelled.
+                confirmed text or ``None`` when editing is cancelled. Returns
+                whether editing started.
             on_show_script_editor: Returns to the edit already in progress.
         """
         super().__init__(master)
@@ -120,19 +121,20 @@ class CardImportTab(ctk.CTkFrame):
         if self._editing_entry is not None:
             self._show_edit_in_progress()
             return
-        self._editing_entry = entry
-        entry.set_script_editing(True)
-        self._on_edit_script(entry.title, entry.get_script(), self._finish_script_edit)
+        if self._on_edit_script(entry.title, entry.get_script(), self._finish_script_edit):
+            self._editing_entry = entry
+            entry.set_script_editing(True)
 
-    def _finish_script_edit(self, script_text: str | None) -> None:
+    def _finish_script_edit(self, script_text: str | None) -> bool:
         """Unlock the edited entry and apply its script unless editing was cancelled."""
         entry = self._editing_entry
         if entry is None:
-            return
+            return True
         self._editing_entry = None
         entry.set_script_editing(False)
         if script_text is not None:
             entry.set_script(script_text)
+        return True
 
     def _show_edit_in_progress(self) -> None:
         """Explain that the open Script Editor session must be finished first."""

@@ -86,11 +86,12 @@ class _LineNumberGutter(tk.Canvas):
 
 
 @dataclass(slots=True)
-class _ImportEditSession:
-    """An import entry being edited, plus the standalone draft it displaced."""
+class _EditSession:
+    """Another tab's script being edited, plus the standalone draft it displaced."""
 
+    title: str
     original_text: str
-    on_finish: Callable[[str | None], None]
+    on_finish: Callable[[str | None], bool]
     draft_text: str
     draft_path: Path | None
     draft_dirty: bool
@@ -120,7 +121,7 @@ class ScriptEditorTab(ctk.CTkFrame):
         self._on_import_complete = on_import_complete
         self._draft_path: Path | None = None
         self._dirty = False
-        self._import_session: _ImportEditSession | None = None
+        self._edit_session: _EditSession | None = None
         self._completion: tk.Toplevel | None = None
         self._completion_items: list[ScriptDocumentation | DescriptionAutofill] = []
         self._completion_span: tuple[str, str] | None = None
@@ -145,15 +146,16 @@ class ScriptEditorTab(ctk.CTkFrame):
         self._status = ctk.CTkLabel(toolbar, text="Untitled draft", anchor="e")
         self._status.grid(row=0, column=6, sticky="ew", padx=12)
 
-        # This toolbar replaces the draft toolbar while editing a script for the Import tab.
-        self._import_toolbar = ctk.CTkFrame(self)
-        self._import_toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=16, pady=(16, 8))
-        self._import_toolbar.grid_columnconfigure(0, weight=1)
-        self._import_title = ctk.CTkLabel(self._import_toolbar, text="", anchor="w", font=ctk.CTkFont(weight="bold"))
-        self._import_title.grid(row=0, column=0, sticky="ew", padx=12, pady=10)
-        ctk.CTkButton(self._import_toolbar, text="Cancel", command=self.cancel_import_edit, width=100, fg_color="gray40", hover_color="gray30").grid(row=0, column=1, padx=4, pady=10)
-        ctk.CTkButton(self._import_toolbar, text="Confirm", command=self.confirm_import_edit, width=130).grid(row=0, column=2, padx=(4, 12), pady=10)
-        self._import_toolbar.grid_remove()
+        # This toolbar replaces the draft toolbar while editing a script for another tab.
+        self._edit_toolbar = ctk.CTkFrame(self)
+        self._edit_toolbar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=16, pady=(16, 8))
+        self._edit_toolbar.grid_columnconfigure(0, weight=1)
+        self._edit_title = ctk.CTkLabel(self._edit_toolbar, text="", anchor="w", font=ctk.CTkFont(weight="bold"))
+        self._edit_title.grid(row=0, column=0, sticky="ew", padx=12, pady=10)
+        ctk.CTkButton(self._edit_toolbar, text="Cancel", command=self.cancel_edit, width=100, fg_color="gray40", hover_color="gray30").grid(row=0, column=1, padx=4, pady=10)
+        self._confirm_edit_button = ctk.CTkButton(self._edit_toolbar, text="Confirm", command=self.confirm_edit, width=130)
+        self._confirm_edit_button.grid(row=0, column=2, padx=(4, 12), pady=10)
+        self._edit_toolbar.grid_remove()
 
         # Build the main editor frame with syntax highlighting and autocompletion.
         editor_frame = ctk.CTkFrame(self)
@@ -210,57 +212,66 @@ class ScriptEditorTab(ctk.CTkFrame):
         if self._set_menu.get() not in values:
             self._set_menu.set(values[0])
 
-    def begin_import_edit(self, title: str, script_text: str, on_finish: Callable[[str | None], None]) -> None:
-        """Edit a script for the Import tab, setting the standalone draft aside.
+    def begin_edit(self, title: str, script_text: str, confirm_label: str, on_finish: Callable[[str | None], bool]) -> bool:
+        """Edit another tab's script, setting the standalone draft aside.
 
         Args:
-            title: Import entry name shown above the editor.
-            script_text: Current script text of the import entry.
-            on_finish: Receives the confirmed text, or ``None`` when cancelled.
+            title: Name of the edited item shown above the editor.
+            script_text: Current script text of the item.
+            confirm_label: Text for the button that accepts the edited script.
+            on_finish: Receives the accepted text, or ``None`` when cancelled.
+                Returning ``False`` for accepted text keeps the edit open.
 
-        Raises:
-            ValueError: If another import entry is already being edited.
+        Returns:
+            Whether editing started. Only one script can be edited at a time.
         """
-        if self._import_session is not None:
-            raise ValueError("Another import script is already being edited.")
-        self._import_session = _ImportEditSession(
+        if self._edit_session is not None:
+            show_error("Script Being Edited", f"Finish or cancel editing {self._edit_session.title} in the Script Editor first.")
+            return False
+        self._edit_session = _EditSession(
+            title=title,
             original_text=script_text,
             on_finish=on_finish,
             draft_text=self.editor.get("1.0", "end-1c"),
             draft_path=self._draft_path,
             draft_dirty=self._dirty,
         )
-        self._import_title.configure(text=f"Editing script for {title}")
+        self._edit_title.configure(text=f"Editing script for {title}")
+        self._confirm_edit_button.configure(text=confirm_label)
         self._draft_toolbar.grid_remove()
-        self._import_toolbar.grid()
+        self._edit_toolbar.grid()
         self._replace_editor_text(script_text)
+        return True
 
-    def confirm_import_edit(self) -> None:
-        """Send the edited script back to its import entry."""
-        self._end_import_edit(self.editor.get("1.0", "end-1c"))
+    def has_unsaved_edit(self) -> bool:
+        """Return whether another tab's script has edits that were not accepted yet."""
+        return self._edit_session is not None and self.editor.get("1.0", "end-1c") != self._edit_session.original_text
 
-    def cancel_import_edit(self) -> None:
-        """Leave the import entry unchanged after guarding edited text."""
-        if self._import_session is None:
-            return
-        has_changes = self.editor.get("1.0", "end-1c") != self._import_session.original_text
-        if has_changes and not confirm_action("Discard Changes", "Discard your changes to this script and return to the Import tab?"):
-            return
-        self._end_import_edit(None)
+    def confirm_edit(self) -> None:
+        """Hand the edited script back, staying open if its owner rejects it."""
+        session = self._edit_session
+        if session is not None and session.on_finish(self.editor.get("1.0", "end-1c")):
+            self._restore_draft(session)
 
-    def _end_import_edit(self, result: str | None) -> None:
-        """Restore the standalone draft, then report the import edit's result."""
-        session = self._import_session
+    def cancel_edit(self) -> None:
+        """Leave the original script unchanged after guarding edited text."""
+        session = self._edit_session
         if session is None:
             return
-        self._import_session = None
-        self._import_toolbar.grid_remove()
+        if self.has_unsaved_edit() and not confirm_action("Discard Changes", f"Discard your script changes for {session.title}?"):
+            return
+        session.on_finish(None)
+        self._restore_draft(session)
+
+    def _restore_draft(self, session: _EditSession) -> None:
+        """Close an edit and bring back the standalone draft it displaced."""
+        self._edit_session = None
+        self._edit_toolbar.grid_remove()
         self._draft_toolbar.grid()
         self._replace_editor_text(session.draft_text)
         self._draft_path = session.draft_path
         self._dirty = session.draft_dirty
         self._update_status()
-        session.on_finish(result)
 
     def _replace_editor_text(self, text: str) -> None:
         """Load unrelated text without letting undo reach the previous script."""

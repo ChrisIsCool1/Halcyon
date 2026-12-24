@@ -23,11 +23,32 @@ from forge_content_manager.ui.widgets import (
 class CardBrowserTab(ctk.CTkFrame):
     """Browse, edit, replace, and delete installed custom cards."""
 
-    def __init__(self, master: ctk.CTkBaseClass, content_service: ForgeContentService, on_cards_changed: Callable[[], None]) -> None:
-        """Build the browser layout with a card table and script editor."""
+    def __init__(
+        self,
+        master: ctk.CTkBaseClass,
+        content_service: ForgeContentService,
+        on_cards_changed: Callable[[], None],
+        on_edit_script: Callable[[str, str, Callable[[str | None], bool]], bool],
+        on_show_script_editor: Callable[[], None],
+    ) -> None:
+        """Build the browser layout with a card table and script editor.
+
+        Args:
+            master: Parent CustomTkinter widget.
+            content_service: Service used to browse and change installed cards.
+            on_cards_changed: Callback invoked after card content changes.
+            on_edit_script: Opens a script in the Script Editor, given the card
+                name, the script text, and a callback that receives the edited
+                text or ``None`` when cancelled and returns whether it was
+                accepted. Returns whether editing started.
+            on_show_script_editor: Returns to the edit already in progress.
+        """
         super().__init__(master)
         self._content_service = content_service
         self._on_cards_changed = on_cards_changed
+        self._on_edit_script = on_edit_script
+        self._on_show_script_editor = on_show_script_editor
+        self._script_edit_path: Path | None = None
         self._records: dict[str, CardRecord] = {}
         self._sets: list[ForgeSetRecord] = []
         self._editor_image_source: Path | None = None
@@ -104,12 +125,17 @@ class CardBrowserTab(ctk.CTkFrame):
         editor_frame.grid_columnconfigure(0, weight=1)
         editor_frame.grid_rowconfigure(1, weight=1)
 
+        editor_header = ctk.CTkFrame(editor_frame, fg_color="transparent")
+        editor_header.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 8))
+        editor_header.grid_columnconfigure(0, weight=1)
         self.selection_label = ctk.CTkLabel(
-            editor_frame,
+            editor_header,
             text="Select a card...",
             font=ctk.CTkFont(size=15, weight="bold"),
         )
-        self.selection_label.grid(row=0, column=0, sticky="w", padx=12, pady=(12, 8))
+        self.selection_label.grid(row=0, column=0, sticky="w")
+        self.edit_script_button = ctk.CTkButton(editor_header, text="Edit in Script Editor", command=self.edit_in_script_editor, width=170)
+        self.edit_script_button.grid(row=0, column=1, sticky="e")
 
         editor_controls = ctk.CTkFrame(editor_frame, fg_color="transparent")
         editor_controls.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 12))
@@ -155,6 +181,8 @@ class CardBrowserTab(ctk.CTkFrame):
 
     def show_table(self) -> None:
         """Return to the filtered card table."""
+        if self._blocked_by_script_edit():
+            return
         if self.has_unsaved_changes() and not confirm_action("Unsaved Changes", "Discard your unsaved card changes?"):
             return
         self.editor_frame.grid_remove()
@@ -273,22 +301,86 @@ class CardBrowserTab(ctk.CTkFrame):
         elif self._editor_image_source == previous_source:
             self._editor_image_is_alternate_art = previous_is_alternate
 
-    def save_changes(self) -> None:
-        """Save the script, rarity, and optional replacement image together."""
+    def edit_in_script_editor(self) -> None:
+        """Open the card's script in the Script Editor, or return to it if already open."""
+        if self._script_edit_path is not None:
+            self._on_show_script_editor()
+            return
         record = self._selected_record()
         if record is None:
             return
+        if self._on_edit_script(record.name, self.script_editor.get("1.0", "end-1c"), self._finish_script_edit):
+            self._set_script_edit_path(record.script_path)
+
+    def _finish_script_edit(self, script_text: str | None) -> bool:
+        """Save a script returned by the Script Editor.
+
+        Args:
+            script_text: Edited script, or ``None`` when editing was cancelled.
+
+        Returns:
+            Whether the edit is finished. A failed save returns ``False`` and
+            leaves the card as it was, so the edited text can be corrected.
+        """
+        edited_path = self._script_edit_path
+        if script_text is None:
+            self._set_script_edit_path(None)
+            return True
+        record = self._selected_record()
+        if record is None:
+            return False
+        if record.script_path != edited_path:
+            show_error("Save Failed", "The card being edited is no longer selected.")
+            return False
+        previous_text = self.script_editor.get("1.0", "end-1c")
+        self._set_script_edit_path(None)
+        self._replace_script_text(script_text)
+        if self.save_changes():
+            return True
+        self._replace_script_text(previous_text)
+        self._set_script_edit_path(edited_path)
+        return False
+
+    def _set_script_edit_path(self, path: Path | None) -> None:
+        """Lock the script field while its text is open in the Script Editor."""
+        self._script_edit_path = path
+        self.script_editor.configure(state="normal" if path is None else "disabled")
+        self.edit_script_button.configure(text="Edit in Script Editor" if path is None else "Return to Script Editor")
+
+    def _replace_script_text(self, script_text: str) -> None:
+        """Replace the contents of the unlocked script field."""
+        self.script_editor.delete("1.0", "end")
+        self.script_editor.insert("1.0", script_text)
+
+    def _blocked_by_script_edit(self) -> bool:
+        """Report an open Script Editor edit that must be finished first."""
+        if self._script_edit_path is None:
+            return False
+        show_error("Script Being Edited", "Save or cancel this card's script in the Script Editor first.")
+        return True
+
+    def save_changes(self) -> bool:
+        """Save the script, rarity, and optional replacement image together.
+
+        Returns:
+            Whether the changes were saved.
+        """
+        if self._blocked_by_script_edit():
+            return False
+        record = self._selected_record()
+        if record is None:
+            return False
         new_text = self.script_editor.get("1.0", "end").rstrip()
         if not new_text:
             show_error("Empty Script", "The script editor cannot be empty.")
-            return
+            return False
         label = self.set_menu.get()
         selected = next((item for item in self._sets if label == f"{item.name} [{item.code}]"), None)
         if selected is None and label == "All Sets":
             selected = next((item for item in self._sets if item.code == record.set_code), None)
         if selected is None:
             show_error("Set Required", "Choose a specific set before saving changes.")
-            return
+            return False
         try:
             updated = self._content_service.save_script(record, new_text)
             if updated.content_type == "card":
@@ -307,7 +399,7 @@ class CardBrowserTab(ctk.CTkFrame):
                     )
         except Exception as exc:
             show_error("Save Failed", str(exc))
-            return
+            return False
         self._editor_image_source = None
         self._editor_image_is_alternate_art = False
         self.image_status.configure(text="")
@@ -315,6 +407,7 @@ class CardBrowserTab(ctk.CTkFrame):
         self._editor_original_rarity = self.rarity_menu.get()
         self._on_cards_changed()
         self.show_table()
+        return True
 
     def delete_selected_art(self) -> None:
         """Remove the selected art entry and its indexed image files."""
