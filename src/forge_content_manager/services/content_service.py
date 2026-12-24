@@ -31,6 +31,8 @@ from forge_content_manager.services.script_service import (
     normalize_edition_card_name,
     resolve_script_path,
     resolve_token_script_path,
+    strip_artist_credit,
+    token_script_key,
     validate_script,
 )
 
@@ -108,7 +110,8 @@ class ForgeContentService:
                 failed_count += 1
                 continue
             is_token = card.content_type == "token"
-            token_script_name = (card.token_script_name or "").strip()
+            token_entry_name = (card.token_script_name or "").strip()
+            token_script_name = strip_artist_credit(token_entry_name)
             if is_token and card.alternate_image_source is not None:
                 results.append(ImportCardResult(card_name=card_name, success=False, warnings=warnings, error="Tokens cannot have an alternate card image."))
                 failed_count += 1
@@ -130,7 +133,7 @@ class ForgeContentService:
                 self.backup_service.backup_file(script_path)
             script_path.write_text(card.script_text, encoding="utf-8")
             if is_token:
-                token_entry = self.edition_service.add_or_update_token(destination_set.file_path, token_script_name)
+                token_entry = self.edition_service.add_or_update_token(destination_set.file_path, token_entry_name)
                 if card.image_source is not None:
                     self.image_service.install_token_image(card.image_source, destination_set.code, token_script_name, token_entry.collector_number)
             else:
@@ -192,9 +195,10 @@ class ForgeContentService:
         for set_record in self.list_sets():
             document = self.edition_service.parse_edition_file(set_record.file_path)
             for token in document.tokens:
+                token_script_name = strip_artist_credit(token.script_name)
                 script_path = next(
-                    (path for path in self.paths.custom_tokens_dir.rglob("*.txt") if path.stem.casefold() == token.script_name.casefold()),
-                    resolve_token_script_path(self.paths.custom_tokens_dir, token.script_name),
+                    (path for path in self.paths.custom_tokens_dir.rglob("*.txt") if path.stem.casefold() == token_script_name.casefold()),
+                    resolve_token_script_path(self.paths.custom_tokens_dir, token_script_name),
                 )
                 if not script_path.exists():
                     continue
@@ -205,12 +209,12 @@ class ForgeContentService:
                         existing_record.set_name = f"{existing_record.set_name}, {set_record.name}"
                     continue
                 script_text = script_path.read_text(encoding="utf-8")
-                name = extract_card_name(script_text) or token.script_name
-                image_path = self.image_service.find_token_image(set_record.code, token.script_name, token.collector_number)
+                name = extract_card_name(script_text) or token_script_name
+                image_path = self.image_service.find_token_image(set_record.code, token_script_name, token.collector_number)
                 record = CardRecord(
-                    name=name, normalized_name=normalize_card_name(token.script_name), script_path=script_path,
+                    name=name, normalized_name=normalize_card_name(token_script_name), script_path=script_path,
                     image_path=image_path, image_present=image_path is not None, set_name=set_record.name,
-                    set_code=set_record.code, content_type="token", token_script_name=token.script_name,
+                    set_code=set_record.code, content_type="token", token_script_name=token_script_name,
                 )
                 token_records_by_path[script_path] = record
                 records.append(record)
@@ -327,8 +331,9 @@ class ForgeContentService:
             raise ValueError("Card is not associated with a set, so its image target cannot be resolved.")
         if card.content_type == "token":
             document = next((self.edition_service.parse_edition_file(item.file_path) for item in self.list_sets() if item.code == card.set_code), None)
-            token = next((item for item in document.tokens if item.script_name == card.token_script_name), None) if document else None
-            image_path = self.image_service.install_token_image(image_source, card.set_code, card.token_script_name or card.script_path.stem, token.collector_number if token else None)
+            script_name = card.token_script_name or card.script_path.stem
+            token = next((item for item in document.tokens if token_script_key(item.script_name) == token_script_key(script_name)), None) if document else None
+            image_path = self.image_service.install_token_image(image_source, card.set_code, script_name, token.collector_number if token else None)
         else:
             face_names = card.face_names or [card.name]
             if face_index < 0 or face_index >= len(face_names):
@@ -405,7 +410,7 @@ class ForgeContentService:
         document = self.edition_service.parse_edition_file(set_record.file_path)
         seen_cards: set[str] = set()
         for card_entry in document.cards:
-            card_name = card_entry.card_name.partition("@")[0].rstrip()
+            card_name = strip_artist_credit(card_entry.card_name)
             normalized_name = normalize_edition_card_name(card_name)
             if normalized_name in seen_cards:
                 continue
@@ -430,12 +435,13 @@ class ForgeContentService:
                 self.backup_service.backup_file(alternate_art)
                 alternate_art.unlink()
         for token_entry in document.tokens:
-            other_sets = [record for record in self.edition_service.find_sets_for_token(token_entry.script_name) if record.file_path != set_record.file_path]
-            script_path = resolve_token_script_path(self.paths.custom_tokens_dir, token_entry.script_name)
+            token_script_name = strip_artist_credit(token_entry.script_name)
+            other_sets = [record for record in self.edition_service.find_sets_for_token(token_script_name) if record.file_path != set_record.file_path]
+            script_path = resolve_token_script_path(self.paths.custom_tokens_dir, token_script_name)
             if not other_sets and script_path.exists():
                 self.backup_service.backup_file(script_path)
                 script_path.unlink()
-            image_path = self.image_service.find_token_image(set_record.code, token_entry.script_name, token_entry.collector_number)
+            image_path = self.image_service.find_token_image(set_record.code, token_script_name, token_entry.collector_number)
             if image_path is not None and image_path.exists():
                 self.backup_service.backup_file(image_path)
                 image_path.unlink()

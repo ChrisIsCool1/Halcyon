@@ -10,7 +10,12 @@ from pathlib import Path
 from forge_content_manager.constants import SET_TYPE_CUSTOM
 from forge_content_manager.models import EditionCardEntry, EditionDocument, EditionTokenEntry, ForgePaths, ForgeSetRecord
 from forge_content_manager.services.backup_service import BackupService
-from forge_content_manager.services.script_service import make_set_filename, normalize_card_name, normalize_edition_card_name
+from forge_content_manager.services.script_service import (
+    make_set_filename,
+    normalize_card_name,
+    normalize_edition_card_name,
+    token_script_key,
+)
 
 
 def _iter_sections(lines: list[str]) -> Iterator[tuple[str, str]]:
@@ -349,7 +354,8 @@ class EditionService:
     def add_or_update_token(self, file_path: Path, script_name: str) -> EditionTokenEntry:
         """Add a token script to an edition, assigning the next token number."""
         document = self.parse_edition_file(file_path)
-        existing = next((token for token in document.tokens if token.script_name.casefold() == script_name.casefold()), None)
+        key = token_script_key(script_name)
+        existing = next((token for token in document.tokens if token_script_key(token.script_name) == key), None)
         if existing is not None:
             return existing
         entry = EditionTokenEntry(collector_number=_next_token_number(document), script_name=script_name)
@@ -360,7 +366,8 @@ class EditionService:
     def remove_token(self, file_path: Path, script_name: str) -> bool:
         """Remove a token script reference from an edition."""
         document = self.parse_edition_file(file_path)
-        remaining = [token for token in document.tokens if token.script_name.casefold() != script_name.casefold()]
+        key = token_script_key(script_name)
+        remaining = [token for token in document.tokens if token_script_key(token.script_name) != key]
         if len(remaining) == len(document.tokens):
             return False
         document.tokens = remaining
@@ -369,9 +376,10 @@ class EditionService:
 
     def find_sets_for_token(self, script_name: str) -> list[ForgeSetRecord]:
         """Return all custom sets that reference the specified token script."""
+        key = token_script_key(script_name)
         return [
             set_record for set_record in self.list_sets()
-            if any(token.script_name.casefold() == script_name.casefold() for token in self.parse_edition_file(set_record.file_path).tokens)
+            if any(token_script_key(token.script_name) == key for token in self.parse_edition_file(set_record.file_path).tokens)
         ]
 
     def rename_card_references(self, old_name: str, new_name: str) -> int:

@@ -23,6 +23,8 @@ from forge_content_manager.services.script_service import (
     normalize_card_name,
     resolve_script_path,
     sanitize_display_filename,
+    strip_artist_credit,
+    token_script_key,
 )
 
 
@@ -56,17 +58,19 @@ class PackageService:
         with ZipFile(output_file, "w", compression=ZIP_DEFLATED) as archive:
             archive.writestr("manifest.json", json.dumps(asdict(manifest), indent=2))
             archive.writestr("edition.txt", set_file.read_text(encoding="utf-8"))
-            for card in document.cards:
-                script_path = resolve_script_path(self._paths.custom_cards_dir, card.card_name)
+            # Each art of a card has its own row, but they all share one script and image set.
+            card_names = {name.casefold(): name for name in (strip_artist_credit(card.card_name) for card in document.cards)}
+            for card_name in card_names.values():
+                script_path = resolve_script_path(self._paths.custom_cards_dir, card_name)
                 if script_path.exists():
                     archive.write(script_path, f"cards/{script_path.relative_to(self._paths.custom_cards_dir).as_posix()}")
                 script_text = script_path.read_text(encoding="utf-8") if script_path.exists() else ""
-                for face_name in extract_card_face_names(script_text) or [card.card_name]:
+                for face_name in extract_card_face_names(script_text) or [card_name]:
                     image_path = self._paths.card_images_dir / sanitize_display_filename(manifest.code) / make_image_filename(face_name)
                     if image_path.exists():
                         archive.write(image_path, f"images/{image_path.name}")
                 image_dir = self._paths.card_images_dir / sanitize_display_filename(manifest.code)
-                card_image_name = make_image_filename(card.card_name)
+                card_image_name = make_image_filename(card_name)
                 card_stem = card_image_name[:-len(".fullborder.jpg")] if card_image_name.casefold().endswith(".fullborder.jpg") else Path(card_image_name).stem
                 for alternate in image_dir.glob(f"{card_stem}*.fullborder.jpg"):
                     suffix = alternate.name[len(card_stem):-len(".fullborder.jpg")]
@@ -107,7 +111,7 @@ class PackageService:
                             archive.write(image, archive_name)
                             written.add(archive_name)
                 for card in document.cards:
-                    scripts = scripts_by_name.get(card.card_name.casefold(), [])
+                    scripts = scripts_by_name.get(strip_artist_credit(card.card_name).casefold(), [])
                     for script in scripts:
                         archive_name = f"custom/cards/{script.relative_to(self._paths.custom_cards_dir).as_posix()}"
                         if archive_name not in written:
@@ -116,7 +120,7 @@ class PackageService:
                         text = script.read_text(encoding="utf-8")
                 for token in document.tokens:
                     for script in self._paths.custom_tokens_dir.rglob("*.txt"):
-                        if script.stem.casefold() == token.script_name.casefold():
+                        if script.stem.casefold() == token_script_key(token.script_name):
                             archive_name = f"custom/tokens/{script.relative_to(self._paths.custom_tokens_dir).as_posix()}"
                             if archive_name not in written:
                                 archive.write(script, archive_name)

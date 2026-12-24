@@ -118,10 +118,19 @@ def normalize_card_name(card_name: str) -> str:
     return normalized or "card"
 
 
+def strip_artist_credit(edition_name: str) -> str:
+    """Return a card name or token script name without its trailing ``@artist`` credit."""
+    return edition_name.partition("@")[0].rstrip()
+
+
 def normalize_edition_card_name(card_name: str) -> str:
     """Normalize an edition name while ignoring a trailing ``@artist`` credit."""
-    card_name_without_credit = card_name.partition("@")[0].rstrip()
-    return normalize_card_name(card_name_without_credit)
+    return normalize_card_name(strip_artist_credit(card_name))
+
+
+def token_script_key(script_name: str) -> str:
+    """Return the key for comparing token script names, ignoring case and any ``@artist`` credit."""
+    return strip_artist_credit(script_name).casefold()
 
 
 def make_script_filename(card_name: str) -> str:
