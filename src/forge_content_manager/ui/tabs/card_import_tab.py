@@ -42,10 +42,17 @@ class CardImportTab(ctk.CTkFrame):
         self._editing_entry: CardImportEntryFrame | None = None
 
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        description = ctk.CTkLabel(
+            self,
+            text="Add cards or tokens to a set. Give each item a Forge script and optional images, then select Import All.",
+            text_color=("gray40", "gray65"),
+        )
+        description.grid(row=0, column=0, sticky="w", padx=16, pady=(12, 0))
 
         toolbar = ctk.CTkFrame(self)
-        toolbar.grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 8))
+        toolbar.grid(row=1, column=0, sticky="ew", padx=16, pady=8)
         toolbar.grid_columnconfigure(1, weight=1)
 
         set_label = ctk.CTkLabel(toolbar, text="Destination Set")
@@ -60,15 +67,8 @@ class CardImportTab(ctk.CTkFrame):
         import_button = ctk.CTkButton(toolbar, text="Import All", command=self.import_all, width=120)
         import_button.grid(row=0, column=3, padx=(8, 12), pady=12)
 
-        description = ctk.CTkLabel(
-            toolbar,
-            text="Add cards or tokens to a set. Give each item a Forge script and optional images, then select Import All.",
-            text_color=("gray40", "gray65"),
-        )
-        description.grid(row=1, column=0, columnspan=4, sticky="w", padx=12, pady=(0, 10))
-
         self.scrollable = ctk.CTkScrollableFrame(self)
-        self.scrollable.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
+        self.scrollable.grid(row=2, column=0, sticky="nsew", padx=16, pady=(0, 16))
         self.scrollable.grid_columnconfigure(0, weight=1)
 
         self.refresh_sets()
