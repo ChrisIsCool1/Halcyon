@@ -11,8 +11,9 @@ The Import tab accepts one or more card or token entries and imports them into a
 
 1. Create the destination set if it doesn't exist yet.
 2. Choose the **Import** tab and select the destination set. An empty entry will be created for you to start with.
-3. Paste the complete card script into the input field.
-   - You can also use the **Script Editor** to write or edit a script and then copy it into the input field afterward.
+3. Paste the complete card script into the **Card Script** field, or select **Edit in Script Editor** to write it there.
+   - In the Script Editor, select **Confirm** to put the script into the import entry and return to the Import tab, or **Cancel** to leave the entry unchanged.
+   - Any draft you already had open in the Script Editor is set aside and restored when you finish.
 4. Choose a rarity and, if needed, a front image and alternate-face image.
 5. Add more entries, or select **Import All** to finish.
 

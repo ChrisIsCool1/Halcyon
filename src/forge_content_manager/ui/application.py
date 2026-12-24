@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import logging
 import os
 import shutil
@@ -108,6 +109,8 @@ class ForgeContentManagerApp(ctk.CTk):
             master=self.tabview.tab("Import"),
             content_service=self._content_service,
             on_import_complete=self._handle_import_complete,
+            on_edit_script=self._handle_edit_import_script,
+            on_show_script_editor=self._show_script_editor,
         )
         self.card_import_tab.grid(row=0, column=0, sticky="nsew")
 
@@ -178,6 +181,21 @@ class ForgeContentManagerApp(ctk.CTk):
     def _handle_tab_changed(self) -> None:
         """Dismiss Script Editor completion when navigating between tabs."""
         self.script_editor_tab.dismiss_completion()
+
+    def _show_script_editor(self) -> None:
+        """Switch to the Script Editor with the caret ready for typing."""
+        self.tabview.set("Script Editor")
+        self.script_editor_tab.editor.focus_set()
+
+    def _handle_edit_import_script(self, title: str, script_text: str, on_finish: Callable[[str | None], None]) -> None:
+        """Edit an import entry's script, returning to the Import tab when finished."""
+
+        def finish(edited_text: str | None) -> None:
+            on_finish(edited_text)
+            self.tabview.set("Import")
+
+        self.script_editor_tab.begin_import_edit(title, script_text, finish)
+        self._show_script_editor()
 
     def _handle_import_complete(self) -> None:
         """Refresh dependent views after a successful import workflow."""

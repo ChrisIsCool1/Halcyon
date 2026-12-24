@@ -14,12 +14,32 @@ from forge_content_manager.ui.widgets import CardImportEntryFrame
 class CardImportTab(ctk.CTkFrame):
     """Batch import tab for custom card scripts and associated images."""
 
-    def __init__(self, master: ctk.CTkBaseClass, content_service: ForgeContentService, on_import_complete: Callable[[], None]) -> None:
-        """Build the batch import layout and initial empty card list."""
+    def __init__(
+        self,
+        master: ctk.CTkBaseClass,
+        content_service: ForgeContentService,
+        on_import_complete: Callable[[], None],
+        on_edit_script: Callable[[str, str, Callable[[str | None], None]], None],
+        on_show_script_editor: Callable[[], None],
+    ) -> None:
+        """Build the batch import layout and initial empty card list.
+
+        Args:
+            master: Parent CustomTkinter widget.
+            content_service: Service used to list sets and import cards.
+            on_import_complete: Callback invoked after a successful import.
+            on_edit_script: Opens a script in the Script Editor, given the entry
+                title, the script text, and a callback that receives the
+                confirmed text or ``None`` when editing is cancelled.
+            on_show_script_editor: Returns to the edit already in progress.
+        """
         super().__init__(master)
         self._content_service = content_service
         self._on_import_complete = on_import_complete
+        self._on_edit_script = on_edit_script
+        self._on_show_script_editor = on_show_script_editor
         self._entry_frames: list[CardImportEntryFrame] = []
+        self._editing_entry: CardImportEntryFrame | None = None
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -39,6 +59,13 @@ class CardImportTab(ctk.CTkFrame):
 
         import_button = ctk.CTkButton(toolbar, text="Import All", command=self.import_all, width=120)
         import_button.grid(row=0, column=3, padx=(8, 12), pady=12)
+
+        description = ctk.CTkLabel(
+            toolbar,
+            text="Add cards or tokens to a set. Give each item a Forge script and optional images, then select Import All.",
+            text_color=("gray40", "gray65"),
+        )
+        description.grid(row=1, column=0, columnspan=4, sticky="w", padx=12, pady=(0, 10))
 
         self.scrollable = ctk.CTkScrollableFrame(self)
         self.scrollable.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
@@ -62,7 +89,12 @@ class CardImportTab(ctk.CTkFrame):
 
     def add_card_entry(self) -> None:
         """Append a new card import entry frame to the tab."""
-        entry = CardImportEntryFrame(self.scrollable, index=len(self._entry_frames) + 1, on_remove=self.remove_card_entry)
+        entry = CardImportEntryFrame(
+            self.scrollable,
+            index=len(self._entry_frames) + 1,
+            on_remove=self.remove_card_entry,
+            on_edit_script=self.edit_entry_script,
+        )
         entry.grid(row=len(self._entry_frames), column=0, sticky="ew", padx=4, pady=8)
         self._entry_frames.append(entry)
 
@@ -71,13 +103,46 @@ class CardImportTab(ctk.CTkFrame):
         if len(self._entry_frames) == 1:
             show_error("Cannot Remove", "At least one card entry must remain visible.")
             return
+        if entry is self._editing_entry:
+            self._show_edit_in_progress()
+            return
         self._entry_frames.remove(entry)
         entry.destroy()
         for index, frame in enumerate(self._entry_frames, start=1):
             frame.grid_configure(row=index - 1)
+            frame.set_index(index)
+
+    def edit_entry_script(self, entry: CardImportEntryFrame) -> None:
+        """Open an entry's script in the Script Editor, or return to it if already open."""
+        if entry is self._editing_entry:
+            self._on_show_script_editor()
+            return
+        if self._editing_entry is not None:
+            self._show_edit_in_progress()
+            return
+        self._editing_entry = entry
+        entry.set_script_editing(True)
+        self._on_edit_script(entry.title, entry.get_script(), self._finish_script_edit)
+
+    def _finish_script_edit(self, script_text: str | None) -> None:
+        """Unlock the edited entry and apply its script unless editing was cancelled."""
+        entry = self._editing_entry
+        if entry is None:
+            return
+        self._editing_entry = None
+        entry.set_script_editing(False)
+        if script_text is not None:
+            entry.set_script(script_text)
+
+    def _show_edit_in_progress(self) -> None:
+        """Explain that the open Script Editor session must be finished first."""
+        show_error("Script Being Edited", f"Confirm or cancel the script for {self._editing_entry.title} in the Script Editor first.")
 
     def import_all(self) -> None:
         """Validate the card entry list and import all entries into the selected set."""
+        if self._editing_entry is not None:
+            self._show_edit_in_progress()
+            return
         sets = self._content_service.list_sets()
         if not sets:
             show_error("No Sets", "Create a destination set before importing cards.")
